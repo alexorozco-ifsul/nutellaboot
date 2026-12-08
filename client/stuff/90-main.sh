@@ -24,6 +24,8 @@ runpostmountconfigs() {
     nb3_post_wallpaper
     nb3_post_clionkey
     nb3_post_nm_wifi
+    nb3_post_console
+    nb3_post_raiz
     createzramswap
 }
 
@@ -48,10 +50,15 @@ nb3_mountroot() {
 
     nb_phase "SYSTEM - downloading and mounting the system layers"
     mount_layers
+    nb_prune_storage
 
     [ "$SEEDIMAGE" = t ] && seedimage
     [ -z "$noswap" ] && createandactivateswap
-    [ "$persistenthome" = y ] && mount_persistenthome
+    # home na RAM só por escolha (a entrada "modo live" põe persistenthome=n):
+    # o iPXE de uma sede que esqueceu o parâmetro deixava a sala inteira sem
+    # home no disco, calada
+    [ "$persistenthome" = n ] || mount_persistenthome
+    nb_home_check
 
     nb_phase "SETUP - applying this site's configuration"
     runpostmountconfigs

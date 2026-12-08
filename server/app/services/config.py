@@ -54,7 +54,7 @@ def schema_for(image_id: str) -> dict:
 
 
 def _com_padroes(schema: dict) -> dict:
-    from .default_schema import build_default_schema
+    from .default_schema import AJUDAS_ANTIGAS, build_default_schema
 
     campos = schema.setdefault("fields", [])
     padrao = {f["key"]: f for f in build_default_schema().get("fields", [])}
@@ -68,6 +68,8 @@ def _com_padroes(schema: dict) -> dict:
         for chave in DITADOS_PELO_PADRAO:
             if chave in base:
                 f[chave] = base[chave]
+        if f.get("help") in AJUDAS_ANTIGAS.get(f.get("key"), ()):
+            f["help"] = base["help"]
 
     # CAMPO NOVO do esquema padrão entra nos modelos que já existem.
     #
@@ -90,11 +92,16 @@ def _field_map(schema: dict) -> dict:
 
 def effective_values(image_id: str) -> dict:
     """Valores atuais: padrão do esquema, sobrescrito pelo que a imagem salvou.
-    Campos bloqueados sempre voltam ao padrão do modelo."""
+
+    Campo com cadeado numa imagem Oficial vale o padrão do modelo, ou o valor
+    que a ADMINISTRAÇÃO gravou nele com a imagem já Oficial
+    (`valores_da_administracao`). O que o dono salvou enquanto a imagem era
+    Livre, ou antes de o cadeado existir, fica em `values` e não vale aqui."""
     schema = schema_for(image_id)
     info = get_site_image(image_id) or {}
     unlocked = bool(info.get("unlocked"))
     saved = config_values(image_id)
+    fixos = valores_da_administracao(image_id)
 
     if not schema.get("fields"):
         # Template sem schema.json: em vez de mandar a máquina bootar sem
@@ -107,7 +114,7 @@ def effective_values(image_id: str) -> dict:
         if f.get("type") == "password":
             continue  # senha não é devolvida
         if f.get("locked") and not unlocked:
-            out[key] = f.get("default")
+            out[key] = fixos.get(key, f.get("default"))
         else:
             out[key] = saved.get(key, f.get("default"))
     return out
@@ -256,6 +263,50 @@ def pode_editar(image_id: str, key: str, *, is_admin: bool) -> bool:
     return bool(is_admin or (get_site_image(image_id) or {}).get("unlocked"))
 
 
+def valores_da_administracao(image_id: str) -> dict:
+    """Os valores que a administração deu a campos com cadeado DESTA imagem
+    enquanto ela era Oficial. Até 12/2026 a gravação respondia 200 e o valor
+    era descartado na leitura: o configureitor mostrava o campo editável para
+    a administração, e a mudança sumia sem aviso."""
+    conf = fsdb.read_json(site_image_dir(image_id) / "config.json", {}) or {}
+    return dict(conf.get("admin_locked") or {})
+
+
+def senha_efetiva(image_id: str, chave: str) -> tuple[str, str]:
+    """(hash, origem) da senha que a máquina recebe: a da imagem ("image"), o
+    padrão do modelo ("model") ou nenhuma (""). Trancado numa imagem Oficial,
+    vale a que a administração deu a esta imagem, senão o padrão: é a regra dos
+    outros campos, e é o que "a sede não troca" quer dizer.
+
+    A senha da tela lia só o hash da própria imagem, de agosto a dezembro de
+    2026: a organização punha a senha no padrão do modelo, com cadeado, e 44
+    das 46 imagens da produção ficaram sem senha de emergência, caladas."""
+    campo = _field_map(schema_for(image_id)).get(chave)
+    propria = config_values(image_id).get(f"{chave}_HASH", "")
+    if campo is None:
+        return (propria, "image") if propria else ("", "")
+    padrao = campo.get("default_hash", "")
+    # a MESMA condição de effective_values: a imagem marcada `unlocked`
+    # manda na própria configuração, cadeado do modelo ou não
+    unlocked = bool((get_site_image(image_id) or {}).get("unlocked"))
+    if campo.get("locked") and not unlocked:
+        propria = valores_da_administracao(image_id).get(f"{chave}_HASH", "")
+    if propria:
+        return propria, "image"
+    return (padrao, "model") if padrao else ("", "")
+
+
+def estado_das_senhas(image_id: str) -> dict:
+    """{campo: "image" | "model" | "none"} para a tela: o campo de senha vem
+    sempre vazio (só o hash existe), e sem isto ninguém sabia se a sala tinha
+    senha de emergência."""
+    return {
+        f["key"]: senha_efetiva(image_id, f["key"])[1] or "none"
+        for f in schema_for(image_id).get("fields", [])
+        if f.get("type") == "password"
+    }
+
+
 def write_values(image_id: str, incoming: dict, *, is_admin: bool) -> dict:
     schema = schema_for(image_id)
     fields = _field_map(schema)
@@ -266,12 +317,14 @@ def write_values(image_id: str, incoming: dict, *, is_admin: bool) -> dict:
     with fsdb.locked(d):
         current = fsdb.read_json(d / "config.json", {"values": {}}) or {"values": {}}
         values = dict(current.get("values", {}))
+        fixos = dict(current.get("admin_locked") or {})
 
         for key, value in incoming.items():
             field = fields.get(key)
             if field is None:
                 raise ConfigError(f"{key}: campo não existe neste modelo")
-            if field.get("locked") and not (is_admin or unlocked):
+            travado = bool(field.get("locked")) and not unlocked
+            if travado and not is_admin:
                 # mesma condição de `pode_editar`, aplicada aqui em lote para
                 # não reler o esquema uma vez por campo
                 raise ConfigError(f"{key}: campo bloqueado pela organização da maratona")
@@ -280,11 +333,35 @@ def write_values(image_id: str, incoming: dict, *, is_admin: bool) -> dict:
                 # em branco = manter a senha atual
                 if value == "":
                     continue
+                if value is None:
+                    # apagar a senha DESTA imagem: ela volta à do modelo, se
+                    # houver. É o único jeito de desfazer, já que em branco
+                    # mantém. O que a administração deu só sai com o campo
+                    # trancado (o espelho de gravar): o dono de uma imagem
+                    # Livre não apaga o que vale quando ela voltar a Oficial
+                    values.pop(f"{key}_HASH", None)
+                    if travado:
+                        fixos.pop(f"{key}_HASH", None)
+                    continue
                 values[f"{key}_HASH"] = hash_do_campo(field, _coerce(field, value))
+                if travado:
+                    fixos[f"{key}_HASH"] = values[f"{key}_HASH"]
                 continue
             values[key] = _coerce(field, value)
+            if travado:
+                # A administração mudando o campo travado desta imagem. Gravar
+                # o padrão do modelo desfaz (a imagem volta a seguir o modelo):
+                # o "Salvar" do configureitor manda todos os campos, e sem isso
+                # cada salvamento congelaria os padrões do dia nesta imagem.
+                if values[key] == field.get("default"):
+                    fixos.pop(key, None)
+                else:
+                    fixos[key] = values[key]
 
-        fsdb.write_json(d / "config.json", {"values": values})
+        conf = {"values": values}
+        if fixos:
+            conf["admin_locked"] = fixos
+        fsdb.write_json(d / "config.json", conf)
     return effective_values(image_id)
 
 

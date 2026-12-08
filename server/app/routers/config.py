@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 
 from .. import auth
 from ..services import config as cfg
-from ..services import eventos, store
+from ..services import eventos, invites, owners, store
 from ..services import wallpaper as wp
 
 router = APIRouter(prefix="/api/v1")
@@ -32,6 +32,17 @@ async def get_config(image: str, p=Depends(auth.require_image_access())) -> dict
     # consegue trocar, sem dizer de onde veio, vira chamado de suporte
     wallpaper = achado[1] if achado else None
     can_edit_locked = p.kind == "admin" or bool(info.get("unlocked"))
+    # Quem trava os campos com cadeado, para a tela dizer a quem pedir. Na sede
+    # da maratona é a organização; na imagem de um sub-admin é o perfil
+    # Oficial, que o dono troca se o convite dele deixa. "Definido pela
+    # organização" no laboratório do próprio dono mandava procurar quem não era.
+    dono = str(info.get("owner") or "")
+    if not owners.is_owner_id(dono):
+        locked_by = "organization"
+    elif invites.permite_livre(owners.code_of(dono)):
+        locked_by = "profile"
+    else:
+        locked_by = "invite"
     return {
         "image": {
             "id": image,
@@ -41,8 +52,11 @@ async def get_config(image: str, p=Depends(auth.require_image_access())) -> dict
         },
         "schema": cfg.esquema_publico(cfg.schema_for(image)),
         "values": cfg.effective_values(image),
+        # o campo de senha vem sempre vazio: isto diz o que vale hoje
+        "passwords": cfg.estado_das_senhas(image),
         "wallpaper": wallpaper,
         "can_edit_locked": can_edit_locked,
+        "locked_by": locked_by,
         # wallpaper travado: definido pela organização (no modelo ou na
         # própria sede), o dono não troca
         "can_edit_wallpaper": p.kind == "admin" or not wp.travado(image),
@@ -70,7 +84,7 @@ async def put_config(
     # o evento existia no catálogo desde o começo e nunca era emitido: quem
     # inscrevesse um webhook em config.updated não recebia nada
     eventos.publicar(image, "config.updated", {"keys": sorted(applied)})
-    return {"ok": True, "values": applied}
+    return {"ok": True, "values": applied, "passwords": cfg.estado_das_senhas(image)}
 
 
 @router.get("/site-images/{image}/wallpaper")

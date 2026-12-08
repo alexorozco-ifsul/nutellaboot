@@ -270,3 +270,136 @@ def test_a_tela_de_configuracao_cabe_na_tela():
         "nb_no_config_screen 'the NB3CFG partition did not show up in 40s'"
     )
     assert n <= MAX_LINHAS, f"NO CONF usa {n} linhas"
+
+
+# --- home com pouco espaço (final de 07/11/2026) ------------------------------
+
+MOUNT = STUFF / "40-mount.sh"
+
+
+def _home(tmp_path, preparo: str, plain: bool = True) -> str:
+    raiz = tmp_path / "raiz"
+    (raiz / "home").mkdir(parents=True, exist_ok=True)
+    script = (
+        f". {MOUNT}\nrootmnt={raiz}\nNB_LOWDISK_WAIT=0\npersistenthome=y\n"
+        f"{preparo}\nnb_home_check\necho FIM\n"
+    )
+    if not plain:
+        script = "NB_UI_PLAIN=0\n" + script
+    return sh(script)
+
+
+def test_home_com_espaco_nao_mostra_tela(tmp_path):
+    saida = _home(tmp_path, "NB_HOME_KIND=ext4\nMIN_HOME_FREE_GB=0")
+    assert "LOW DISK" not in saida and "FIM" in saida
+    assert (tmp_path / "raiz/etc/nb3-home").read_text().startswith("kind=ext4\n")
+
+
+def test_home_abaixo_do_minimo_avisa_e_segue(tmp_path):
+    """Aviso, não parada: a limpeza do precontest pode resolver, e o servidor
+    segura o destrave da sala."""
+    saida = _home(tmp_path, "NB_HOME_KIND=ntfs\nMIN_HOME_FREE_GB=999999")
+    assert "LOW DISK" in saida and "Windows (NTFS)" in saida
+    assert "FIM" in saida and "REBOOT-CHAMADO" not in saida
+
+
+def test_modo_live_nao_tem_minimo(tmp_path):
+    """Home na RAM só por escolha (a entrada "modo live" do menu põe
+    persistenthome=n): quem escolheu não leva aviso."""
+    saida = _home(tmp_path, "persistenthome=n\nMIN_HOME_FREE_GB=999999")
+    assert "LOW DISK" not in saida and "FIM" in saida
+    assert (tmp_path / "raiz/etc/nb3-home").read_text().startswith("kind=ram\n")
+
+
+def _sem_espaco_para_a_home(tmp_path, plain=True):
+    d = tmp_path / "storage"
+    (tmp_path / "raiz/home").mkdir(parents=True, exist_ok=True)
+    d.mkdir(exist_ok=True)
+    script = (
+        f". {MOUNT}\nrootmnt={tmp_path / 'raiz'}\nSTORAGEDIR={d}\nIMAGEROOT=26brbrub\nFSTYPE=ntfs\n"
+        "fallocate() { return 1; }\nmount() { return 1; }\nmke2fs.good() { return 1; }\n"
+        "reboot() { echo REBOOT-CHAMADO; exit 0; }\nFSTYPE=ext4\nmount_persistenthome\necho SEGUIU\n"
+    )
+    if not plain:
+        script = "NB_UI_PLAIN=0\n" + script
+    return sh(script)
+
+
+def test_home_que_nao_cabe_para_o_boot(tmp_path):
+    """Até 11/2026 a home de 20G que não cabia virava home na RAM, calada, e o
+    time descobria no meio da prova."""
+    saida = _sem_espaco_para_a_home(tmp_path)
+    assert "NO HOME" in saida and "live mode" in saida
+    assert "REBOOT-CHAMADO" in saida and "SEGUIU" not in saida
+
+
+def test_tela_sem_home_cabe_na_tela(tmp_path):
+    saida = _sem_espaco_para_a_home(tmp_path, plain=False)
+    linhas = [x for x in saida.splitlines() if "REBOOT-CHAMADO" not in x and "PANIC" not in x]
+    assert len(linhas) <= MAX_LINHAS, f"NO HOME usa {len(linhas)} linhas"
+
+
+def test_sem_persistenthome_na_linha_vale_disco():
+    """O iPXE de uma sede que esqueceu o parâmetro deixava a sala sem home no
+    disco. Só o `persistenthome=n` explícito (modo live) vai para a RAM."""
+    main = (STUFF / "90-main.sh").read_text()
+    assert '[ "$persistenthome" = n ] || mount_persistenthome' in main
+
+
+def test_tela_de_home_cabe_na_tela(tmp_path):
+    saida = _home(tmp_path, "NB_HOME_KIND=ram\nMIN_HOME_FREE_GB=10", plain=False)
+    n = len(saida.replace("FIM\n", "").splitlines())
+    assert n <= MAX_LINHAS, f"LOW DISK usa {n} linhas"
+
+
+def test_poda_leva_camadas_velhas_e_homes_quebradas(tmp_path):
+    """Camadas de outras datas (~6 GB cada base) e `.old` ficavam para sempre
+    na partição, e a home de 20G deixava de caber."""
+    d = tmp_path / "storage"
+    d.mkdir()
+    (d / "fstab.nutella").write_text("abc base-2026-10-08 https://x\ndef telemetria-2026-11 https://y\n")
+    for nome in ("base-2026-10-08", "telemetria-2026-11", "base-2026-08-01", "extra-velha"):
+        (d / nome).write_bytes(b"hsqs" + b"\0" * 64)
+    (d / "home-26brbr.ext4").write_bytes(b"\0" * 64)
+    (d / "home-26brbrub.ext4.old").write_bytes(b"\0" * 64)
+    (d / "notas.txt").write_text("nao e camada")
+    (d / "swapfile").write_bytes(b"\0" * 64)
+    sh(f". {MOUNT}\nSTORAGEDIR={d}\nnb_prune_storage\n")
+    assert sorted(p.name for p in d.iterdir()) == [
+        "base-2026-10-08",
+        "fstab.nutella",
+        "home-26brbr.ext4",
+        "notas.txt",
+        "swapfile",
+        "telemetria-2026-11",
+    ]
+
+
+def test_poda_sem_manifest_nao_apaga_nada(tmp_path):
+    d = tmp_path / "storage"
+    d.mkdir()
+    (d / "base-2026-10-08").write_bytes(b"hsqs" + b"\0" * 64)
+    sh(f". {MOUNT}\nSTORAGEDIR={d}\nnb_prune_storage\n")
+    assert (d / "base-2026-10-08").exists()
+
+
+@pytest.mark.parametrize(
+    "chamada",
+    [
+        "nb_clock_screen",
+        "nb_no_server_screen 'the secure connection was refused (certificate check failed)'",
+        "NB_NET_TRIES=0; NB_WIFI_REASON=; configure_localnetwork",
+        "NB_WIFI_REASON='wifi is connected and has an address, but the server did not answer'; "
+        "NB_WIFI_STATE=COMPLETED; nb_wifi_screen",
+    ],
+)
+def test_telas_de_rede_cabem_na_tela(chamada):
+    """NO SERVER tinha 32 linhas e NO NETWORK 34: o banner, que é o que faz a
+    pessoa olhar, rolava para fora. Com o nome de servidor da produção."""
+    saida = sh(
+        f"NB_UI_PLAIN=0\n. {BOOTSTRAP}\nreboot() {{ exit 0; }}\npanic() {{ :; }}\n"
+        f"NB_SERVER=https://nutellaboot.mdp.naquadah.com.br\nIMAGEROOT=26brbrub\n{chamada}"
+    )
+    limpa = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", saida)
+    assert len(limpa.splitlines()) <= MAX_LINHAS, f"{chamada}: {len(limpa.splitlines())} linhas"
+    assert max(len(x) for x in limpa.splitlines()) <= 78, chamada

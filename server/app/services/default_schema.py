@@ -36,6 +36,25 @@ def _t(pt: str, en: str, es: str) -> dict:
     return {"pt": pt, "en": en, "es": es}
 
 
+# Ajuda que o padrão já teve e que estava ERRADA. O texto é do modelo (o console
+# o edita), então só a cópia idêntica à antiga é trocada pela atual
+# (`config._com_padroes`); texto que alguém escreveu fica.
+AJUDAS_ANTIGAS = {
+    "ROOT_PASSWORD": [
+        # "em branco não altera a base": em branco mantém a senha atual, e o
+        # padrão do modelo vale antes da base
+        _t(
+            "Em branco, a senha de root da imagem base não é alterada. "
+            "Guardada só como hash, no formato do /etc/shadow.",
+            "Blank leaves the base image's root password untouched. "
+            "Stored only as a hash, in /etc/shadow format.",
+            "En blanco, la contraseña de root de la imagen base no se altera. "
+            "Guardada solo como hash, en el formato de /etc/shadow.",
+        ),
+    ],
+}
+
+
 def build_default_schema() -> dict:
     return {
         "version": 1,
@@ -158,6 +177,32 @@ def build_default_schema() -> dict:
                     "Memória mínima exigida para a máquina bootar.",
                     "Minimum memory required for the machine to boot.",
                     "Memoria mínima requerida para que la máquina arranque.",
+                ),
+            },
+            {
+                "key": "MIN_HOME_FREE_GB",
+                "type": "select",
+                "default": "10",
+                "locked": True,
+                "options": [
+                    {"value": "0", "label": "sem mínimo"},
+                    {"value": "5", "label": "5 GB"},
+                    {"value": "10", "label": "10 GB"},
+                    {"value": "20", "label": "20 GB"},
+                ],
+                "label": _t("Home livre mínima", "Minimum free home", "Home libre mínima"),
+                "help": _t(
+                    "Espaço livre mínimo na home para a máquina começar a prova. Abaixo "
+                    "disso o boot avisa, sobe um alerta, e o destrave da sala pula a "
+                    "máquina (o destrave da máquina sozinha ainda a libera).",
+                    "Minimum free space in the home for the machine to start the "
+                    "contest. Below it the boot warns, an alert is raised, and unlocking "
+                    "the room skips the machine (unlocking that machine alone still "
+                    "releases it).",
+                    "Espacio libre mínimo en la home para que la máquina empiece la "
+                    "competencia. Por debajo, el arranque avisa, se levanta una alerta "
+                    "y el desbloqueo de la sala omite la máquina (desbloquear solo esa "
+                    "máquina todavía la libera).",
                 ),
             },
             {
@@ -316,12 +361,15 @@ def build_default_schema() -> dict:
                     "Contraseña de root en las máquinas",
                 ),
                 "help": _t(
-                    "Em branco, a senha de root da imagem base não é alterada. "
-                    "Guardada só como hash, no formato do /etc/shadow.",
-                    "Blank leaves the base image's root password untouched. "
+                    "Para o console de texto (Ctrl+Alt+F3). Em branco mantém a senha atual; sem senha "
+                    "nesta imagem nem no modelo, vale a senha de root da imagem base. Guardada só como "
+                    "hash, no formato do /etc/shadow.",
+                    "For the text console (Ctrl+Alt+F3). Blank keeps the current password; with no "
+                    "password on this image or on the model, the base image's root password applies. "
                     "Stored only as a hash, in /etc/shadow format.",
-                    "En blanco, la contraseña de root de la imagen base no se altera. "
-                    "Guardada solo como hash, en el formato de /etc/shadow.",
+                    "Para la consola de texto (Ctrl+Alt+F3). En blanco mantiene la contraseña actual; sin "
+                    "contraseña en esta imagen ni en el modelo, vale la contraseña de root de la imagen "
+                    "base. Guardada solo como hash, en el formato de /etc/shadow.",
                 ),
             },
         ],

@@ -2,6 +2,7 @@
 // em massa. O hotconfig do nb2 recarregava a lista inteira por polling manual
 // (0/1/5/10 min) — aqui o servidor empurra as mudanças.
 import * as api from "/common/api.js";
+import { ajudaMudou, montarAjuda } from "/common/ajuda.js";
 import { init, t, apply, currentLang } from "/common/i18n.js";
 import { esc } from "/common/ui.js";
 import { graficoTempo } from "./grafico.js";
@@ -179,7 +180,12 @@ function mostrarVisao(nome) {
   if (nome === "sala") sala.carregarSala();
   if (nome === "alertas") alertas.carregarHistorico();
   if (location.hash !== `#${nome}`) history.replaceState(null, "", `#${nome}`);
+  ajudaMudou();
 }
+
+// a seção do manual que o "?" abre: a da visão, ou a do detalhe aberto
+const AJUDA = { maquinas: "hotconfig", times: "times", sala: "sala", alertas: "alertas" };
+const ajudaAtual = () => (document.querySelector(".detail") ? "detalhe-maquina" : AJUDA[visao] || "hotconfig");
 
 function matches(m) {
   const q = $("#search").value.trim().toLowerCase();
@@ -224,8 +230,8 @@ function card(m) {
       <span>${t("firewall")} <b>${ops.firewall === true ? "ON" : ops.firewall === false ? "OFF" : "—"}</b></span>
     </div>
     <div class="bar"><i class="${memPct > 85 ? "bad" : memPct > 70 ? "warn" : ""}" style="width:${Math.min(memPct, 100)}%"></i></div>
-    ${diskPct != null ? `<div class="metrics"><span>${t("disk_home")} <b class="${diskPct >= 85 ? "hot" : ""}">${diskPct}%</b>${
-      diskFree != null ? ` · ${diskFree} MB` : ""}</span></div>
+    ${diskPct != null ? `<div class="metrics"><span>${t("disk_home")} <b class="${diskPct >= 85 || m.disk_low ? "hot" : ""}">${diskPct}%</b>${
+      diskFree != null ? ` · ${diskFree} MB` : ""}${m.home_in_ram ? ` · ${esc(t("home_in_ram"))}` : ""}</span></div>
     <div class="bar"><i class="${diskPct >= 95 ? "bad" : diskPct >= 85 ? "warn" : ""}" style="width:${Math.min(diskPct, 100)}%"></i></div>` : ""}
     <div class="metrics"><span>${
       m.online ? t("online") : st === "stale" ? t("stale") : t("offline")
@@ -287,6 +293,11 @@ const ACK_LABEL = { done: "ack_done", error: "ack_error", failed: "ack_failed", 
 function showDetail(m, abrirNaAba) {
   const box = document.createElement("div");
   box.className = "detail";
+  // o painel de ajuda aberto acompanha: mostra o detalhe enquanto ele existe
+  const fecharDetalhe = () => {
+    box.remove();
+    ajudaMudou();
+  };
   const inner = document.createElement("div");
   inner.innerHTML = `
     <h2>${esc(teamLabel(m) || t("no_team"))} <span class="mono muted">${esc(m.mac)}</span></h2>`;
@@ -379,7 +390,7 @@ function showDetail(m, abrirNaAba) {
   };
 
   const recarregaEFecha = () => {
-    box.remove();
+    fecharDetalhe();
     loadAll();
   };
   const mostrarTime = () => abaTime(m, painel, recarregaEFecha);
@@ -460,14 +471,14 @@ function showDetail(m, abrirNaAba) {
 
   const close = document.createElement("button");
   close.textContent = t("close");
-  close.onclick = () => box.remove();
+  close.onclick = () => fecharDetalhe();
   const lockBtn = document.createElement("button");
   lockBtn.className = "primary";
   lockBtn.textContent = m.lock?.locked ? t("unlock_screen") : t("lock_screen");
   lockBtn.onclick = async () => {
     const verb = m.lock?.locked ? "unlock" : "lock";
     await api.post(`/api/v1/site-images/${api.imageId}/machines/${m.mac}/${verb}`);
-    box.remove();
+    fecharDetalhe();
     loadAll();
   };
   const actions = document.createElement("div");
@@ -476,8 +487,9 @@ function showDetail(m, abrirNaAba) {
   actions.append(lockBtn, close);
   inner.appendChild(actions);
   box.appendChild(inner);
-  box.onclick = (e) => e.target === box && box.remove();
+  box.onclick = (e) => e.target === box && fecharDetalhe();
   document.body.appendChild(box);
+  ajudaMudou();
 }
 
 // O servidor recusa comando que contradiz um campo travado no modelo — o
@@ -545,6 +557,17 @@ async function sendCommand(cmd) {
   } else if (!confirm(t("confirm_command", { cmd: label, n: macs.length }))) {
     return;
   }
+  let puladas = [];
+  if ((cmd === "unlock" || cmd === "cantouch") && macs.length > 1) {
+    // destravar em lote pula quem está sem disco para a prova; destravar a
+    // máquina sozinha (botão do detalhe) é o "forçar" de quem já olhou
+    puladas = macs.filter((mac) => machines.find((x) => x.mac === mac)?.disk_low);
+    for (const mac of puladas) macs.splice(macs.indexOf(mac), 1);
+    if (!macs.length) {
+      toast(t("unlock_skipped_disk", { n: puladas.length, lista: puladas.join(", ") }), true);
+      return;
+    }
+  }
   try {
     if (cmd === "lock" || cmd === "unlock") {
       const rs = await Promise.all(
@@ -559,6 +582,7 @@ async function sendCommand(cmd) {
       if (r && r.command_id) rastreador.acompanhar(api.imageId, r.command_id, cmd, macs);
     }
     toast(t("command_sent", { n: macs.length }));
+    if (puladas.length) toast(t("unlock_skipped_disk", { n: puladas.length, lista: puladas.join(", ") }), true);
     loadAll();
   } catch (e) {
     toast(`${t("error")}: ${e.message}`, true);
@@ -663,6 +687,7 @@ function renderFilters() {
 
 async function main() {
   await init($("#lang"));
+  montarAjuda(ajudaAtual);
   if (!api.imageId) {
     $("#empty").textContent = t("no_token");
     $("#goconfig").remove();

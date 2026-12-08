@@ -85,11 +85,70 @@ def test_locked_field_allowed_for_admin(client, data_root, img, admin_key):
 def test_locked_field_value_ignored_when_relocked(data_root, img):
     """Valor salvo enquanto a imagem estava desbloqueada não pode vazar para a
     máquina depois que o campo volta a ser bloqueado."""
+    info = fsdb.read_json(data_root / "site-images" / "testes3" / "image.json")
+    info["unlocked"] = True  # a imagem do fixture nasce Oficial: o teste é da fase Livre
+    fsdb.write_json(data_root / "site-images" / "testes3" / "image.json", info)
     cfg.write_values("testes3", {"DISABLE_FIREWALL": True}, is_admin=True)
     info = fsdb.read_json(data_root / "site-images" / "testes3" / "image.json")
     info["unlocked"] = False
     fsdb.write_json(data_root / "site-images" / "testes3" / "image.json", info)
     assert cfg.effective_values("testes3")["DISABLE_FIREWALL"] is False
+
+
+def _oficial(data_root, imagem="testes3"):
+    info = fsdb.read_json(data_root / "site-images" / imagem / "image.json")
+    info["unlocked"] = False
+    fsdb.write_json(data_root / "site-images" / imagem / "image.json", info)
+
+
+def test_a_administracao_muda_campo_travado_da_imagem_oficial(client, data_root, img, admin_key):
+    """O defeito de 12/2026: o configureitor deixava a administração editar o
+    campo travado de uma sede Oficial, o PUT respondia 200 e a leitura voltava
+    o padrão do modelo. A mudança sumia sem aviso, na tela e na máquina."""
+    from server.app.services import stuffgen
+
+    _oficial(data_root)
+    ha = {"Authorization": f"Bearer {admin_key}"}
+    r = client.put("/api/v1/site-images/testes3/config", json={"values": {"DISABLE_FIREWALL": True}}, headers=ha)
+    assert r.status_code == 200 and r.json()["values"]["DISABLE_FIREWALL"] is True
+    assert client.get("/api/v1/site-images/testes3/config", headers=ha).json()["values"]["DISABLE_FIREWALL"] is True
+    assert "DISABLE_FIREWALL='t'" in stuffgen.render("testes3")
+    # gravar o padrão do modelo desfaz: a imagem volta a seguir o modelo
+    cfg.write_values("testes3", {"DISABLE_FIREWALL": False}, is_admin=True)
+    assert "DISABLE_FIREWALL" not in cfg.valores_da_administracao("testes3")
+
+
+def test_salvar_o_formulario_inteiro_nao_congela_os_padroes(data_root, img):
+    """O "Salvar" do configureitor manda todos os campos: os travados iguais ao
+    padrão não podem virar valor desta imagem, senão a mudança do padrão do
+    modelo deixaria de chegar a ela."""
+    _oficial(data_root)
+    cfg.write_values("testes3", dict(cfg.effective_values("testes3")), is_admin=True)
+    assert cfg.valores_da_administracao("testes3") == {}
+
+
+def test_o_que_o_dono_salvou_livre_nao_vale_depois_de_oficial(client, data_root, img, h_img):
+    info = fsdb.read_json(data_root / "site-images" / "testes3" / "image.json")
+    info["unlocked"] = True
+    fsdb.write_json(data_root / "site-images" / "testes3" / "image.json", info)
+    r = client.put("/api/v1/site-images/testes3/config", json={"values": {"DISABLE_FIREWALL": True}}, headers=h_img)
+    assert r.status_code == 200
+    _oficial(data_root)
+    assert cfg.effective_values("testes3")["DISABLE_FIREWALL"] is False
+    assert cfg.valores_da_administracao("testes3") == {}
+
+
+def test_senha_de_root_que_a_administracao_da_a_sede_oficial(data_root):
+    from server.app.services import store, stuffgen
+
+    _modelo_padrao(data_root)
+    store.set_schema_field("t", "ROOT_PASSWORD", {"default": "da-organizacao", "locked": True})
+    store.create_site_image("sala9", "S", "t")
+    padrao = [l for l in stuffgen.render("sala9").splitlines() if l.startswith("NB_ROOT_PW_HASH=")][0]
+    cfg.write_values("sala9", {"ROOT_PASSWORD": "so-desta-sede"}, is_admin=True)
+    propria = [l for l in stuffgen.render("sala9").splitlines() if l.startswith("NB_ROOT_PW_HASH=")][0]
+    assert propria != padrao
+    assert cfg.valores_da_administracao("sala9")["ROOT_PASSWORD_HASH"] in propria
 
 
 def test_password_is_hashed_never_stored_plain(data_root, img, client, h_img):
@@ -229,6 +288,140 @@ def test_o_stuff_leva_o_padrao_do_modelo_quando_trancado(data_root):
     linhas = [l for l in stuffgen.render("sala2").splitlines() if l.startswith("NB_ROOT_PW_HASH=")]
     assert linhas, "o stuff não leva a senha de root"
     assert "$6$" in linhas[0]
+
+
+def _linha_da_tela(imagem):
+    from server.app.services import stuffgen
+
+    # a ATRIBUIÇÃO: o stuff carrega o 20-secrets.sh, que tem uma linha
+    # NB_LOCK_FALLBACK_HASH='${NB_LOCK_FALLBACK_HASH:-}' (o hash nunca começa por $)
+    linhas = [
+        l
+        for l in stuffgen.render(imagem).splitlines()
+        if l.startswith("NB_LOCK_FALLBACK_HASH='") and not l.startswith("NB_LOCK_FALLBACK_HASH='$")
+    ]
+    return linhas[0].split("=", 1)[1].strip("'") if linhas else ""
+
+
+def test_a_senha_da_tela_do_modelo_chega_a_maquina(data_root):
+    """O defeito de 12/2026: a organização punha a senha de emergência da tela
+    no padrão do modelo, com cadeado, e o stuff só lia o hash da própria
+    imagem. 44 das 46 imagens da produção ficaram sem senha nenhuma."""
+    from server.app.services import store
+
+    _modelo_padrao(data_root)
+    store.set_schema_field("t", "LOCK_FALLBACK_PASSWORD", {"default": "da-organizacao", "locked": True})
+    store.create_site_image("sala5", "S", "t")  # Oficial
+    store.create_site_image("sala6", "S", "t", unlocked=True)
+
+    # Oficial: o padrão do modelo, no formato que o agente confere
+    h = _linha_da_tela("sala5")
+    assert cfg.check_password(h, "da-organizacao") and not cfg.check_password(h, "outra")
+    # a administração dá outra a esta imagem
+    cfg.write_values("sala5", {"LOCK_FALLBACK_PASSWORD": "so-desta-sede"}, is_admin=True)
+    assert cfg.check_password(_linha_da_tela("sala5"), "so-desta-sede")
+
+    # Livre: sem senha própria, a do modelo; com, a própria
+    assert cfg.check_password(_linha_da_tela("sala6"), "da-organizacao")
+    cfg.write_values("sala6", {"LOCK_FALLBACK_PASSWORD": "do-dono"}, is_admin=False)
+    assert cfg.check_password(_linha_da_tela("sala6"), "do-dono")
+
+
+def test_sem_senha_da_tela_a_variavel_nao_sai(data_root):
+    from server.app.services import store
+
+    _modelo_padrao(data_root)
+    store.create_site_image("sala7", "S", "t", unlocked=True)
+    assert _linha_da_tela("sala7") == ""
+
+
+def test_a_tela_sabe_o_que_vale_em_cada_senha(client, img, h_img):
+    """O campo de senha vem sempre vazio (só o hash existe): `passwords` diz se
+    há senha na imagem, se vale a do modelo ou se não há nenhuma. E null apaga,
+    porque em branco mantém a atual."""
+    from server.app.services import store
+
+    url = "/api/v1/site-images/testes3/config"
+    assert client.get(url, headers=h_img).json()["passwords"] == {
+        "LOCK_FALLBACK_PASSWORD": "none",
+        "ROOT_PASSWORD": "none",
+    }
+    store.set_schema_field("t", "LOCK_FALLBACK_PASSWORD", {"default": "da-organizacao"})
+    assert client.get(url, headers=h_img).json()["passwords"]["LOCK_FALLBACK_PASSWORD"] == "model"
+
+    r = client.put(url, json={"values": {"LOCK_FALLBACK_PASSWORD": "da-sede"}}, headers=h_img)
+    assert r.json()["passwords"]["LOCK_FALLBACK_PASSWORD"] == "image"
+    r = client.put(url, json={"values": {"LOCK_FALLBACK_PASSWORD": None}}, headers=h_img)
+    assert r.status_code == 200, r.text
+    assert r.json()["passwords"]["LOCK_FALLBACK_PASSWORD"] == "model"
+    assert "LOCK_FALLBACK_PASSWORD_HASH" not in store.config_values("testes3")
+    assert "HASH" not in r.text and "HASH" not in client.get(url, headers=h_img).text
+
+
+def test_a_administracao_apaga_a_senha_que_deu_a_imagem_oficial(data_root, img):
+    from server.app.services import store
+
+    store.set_schema_field("t", "ROOT_PASSWORD", {"default": "da-organizacao", "locked": True})
+    cfg.write_values("testes3", {"ROOT_PASSWORD": "so-desta-sede"}, is_admin=True)
+    assert cfg.estado_das_senhas("testes3")["ROOT_PASSWORD"] == "image"
+    # o dono da Oficial não apaga o que é da organização
+    with pytest.raises(cfg.ConfigError):
+        cfg.write_values("testes3", {"ROOT_PASSWORD": None}, is_admin=False)
+    cfg.write_values("testes3", {"ROOT_PASSWORD": None}, is_admin=True)
+    assert cfg.estado_das_senhas("testes3")["ROOT_PASSWORD"] == "model"
+    assert cfg.valores_da_administracao("testes3") == {}
+
+
+def test_o_dono_da_imagem_livre_nao_apaga_a_senha_da_administracao(data_root, img):
+    """O espelho de gravar: o que a administração deu à imagem Oficial só sai
+    com o campo trancado. Com a imagem Livre, o dono apaga só a dele, e a da
+    administração volta a valer quando a imagem voltar a Oficial."""
+    from server.app.services import store
+
+    store.set_schema_field("t", "ROOT_PASSWORD", {"default": "da-organizacao", "locked": True})
+    cfg.write_values("testes3", {"ROOT_PASSWORD": "so-desta-sede"}, is_admin=True)
+    dada = cfg.valores_da_administracao("testes3")["ROOT_PASSWORD_HASH"]
+    info = fsdb.read_json(data_root / "site-images" / "testes3" / "image.json")
+    info["unlocked"] = True
+    fsdb.write_json(data_root / "site-images" / "testes3" / "image.json", info)
+    cfg.write_values("testes3", {"ROOT_PASSWORD": None}, is_admin=False)
+    assert cfg.valores_da_administracao("testes3")["ROOT_PASSWORD_HASH"] == dada
+    _oficial(data_root)
+    assert cfg.senha_efetiva("testes3", "ROOT_PASSWORD") == (dada, "image")
+
+
+def test_apagar_a_senha_padrao_do_modelo(client, img, admin_key):
+    """O console manda null para apagar: "" é o "não mexi" do Salvar dele."""
+    from server.app.services import store
+
+    store.set_schema_field("t", "ROOT_PASSWORD", {"default": "da-organizacao"})
+    url = "/api/v1/models/t/schema/fields/ROOT_PASSWORD"
+    r = client.patch(url, json={"default": None}, headers={"Authorization": f"Bearer {admin_key}"})
+    assert r.status_code == 200, r.text
+    assert next(f for f in r.json()["fields"] if f["key"] == "ROOT_PASSWORD")["has_default"] is False
+    assert cfg.estado_das_senhas("testes3")["ROOT_PASSWORD"] == "none"
+
+
+def test_a_ajuda_errada_do_padrao_e_trocada_e_a_escrita_a_mao_fica(data_root):
+    """A ajuda do ROOT_PASSWORD dizia "em branco não altera a base", e em branco
+    mantém a senha atual. O texto é do modelo: troca-se só a cópia idêntica à
+    antiga, ao subir o servidor."""
+    from server.app.services import store
+    from server.app.services.default_schema import AJUDAS_ANTIGAS
+
+    ajudas = {"t": AJUDAS_ANTIGAS["ROOT_PASSWORD"][0], "u": {"pt": "nossa", "en": "ours", "es": "nuestra"}}
+    for nome, ajuda in ajudas.items():
+        _modelo_padrao(data_root, nome)
+        arq = data_root / "models" / nome / "schema.json"
+        esquema = fsdb.read_json(arq)
+        next(f for f in esquema["fields"] if f["key"] == "ROOT_PASSWORD")["help"] = ajuda
+        fsdb.write_json(arq, esquema)
+
+    assert store.completar_esquemas() == {"t": ["ROOT_PASSWORD.help"]}
+    ajuda = lambda n: next(f for f in store.get_schema(n)["fields"] if f["key"] == "ROOT_PASSWORD")["help"]
+    atual = next(f for f in build_default_schema()["fields"] if f["key"] == "ROOT_PASSWORD")["help"]
+    assert ajuda("t") == atual and "Ctrl+Alt+F3" in atual["pt"]
+    assert ajuda("u")["pt"] == "nossa"
 
 
 def test_sem_senha_configurada_o_shadow_nao_e_tocado(data_root):

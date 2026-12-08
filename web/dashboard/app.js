@@ -4,6 +4,7 @@
 // entrevista. A série temporal vem do SERVIDOR (services/labs_series.py, um
 // ponto por minuto): sobrevive ao F5 e recorta por período.
 import * as api from "/common/api.js";
+import { montarAjuda } from "/common/ajuda.js";
 import { init, t, apply } from "/common/i18n.js";
 
 const $ = (s) => document.querySelector(s);
@@ -122,6 +123,8 @@ const KIND_LABEL = {
   "usb.other": "usb_other",
   "media.cd": "media_cd",
   "display.multiple": "display_multiple",
+  "disk.home_low": "disk_home_low",
+  "disk.root_low": "disk_root_low",
 };
 
 function hora(ts) {
@@ -634,6 +637,8 @@ function montarPeriodo() {
 
 async function main() {
   await init(null);
+  // o telão não tem seletor de idioma: o "?" fica antes do relógio
+  montarAjuda("telao", document.getElementById("clock"));
   apply(document);
   montarPeriodo();
   $("#z-close").onclick = fecharZoom;

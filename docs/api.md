@@ -169,7 +169,8 @@ O cliente lê com `while read MD5 ARQUIVO URLS` e passa `$URLS` inteiro ao
     "name": "Universidade de Brasília",
     "logo_url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0i..."
   },
-  "country": "BR"
+  "country": "BR",
+  "warning": ""
 }
 ```
 
@@ -177,8 +178,15 @@ O `logo_url` vem embutido (`data:`): o tema da tela abre de `file://`, onde
 um caminho `/boot/v3/...` vira arquivo local, e a rota do logotipo pede a
 chave de boot, que um `<img>` não manda. O logotipo vem dentro de um cartão
 SVG branco de 480×320 (`roster.CARTAO`), para que os logos escuros apareçam no
-fundo escuro da tela e todos fiquem do mesmo tamanho. Logotipo acima de 512 KB
-volta como caminho (e não aparece na tela).
+fundo escuro da tela e todos fiquem do mesmo tamanho. O logo vai **reduzido**:
+cada arquivo vira, uma vez, um PNG de no máximo 408×256 (alguns KB; SVG é
+desenhado pelo servidor), guardado em `roster/logos-cartao/`. Cru, o lockinfo
+chegava a 2 MB, e na final de 07/11/2026 a sala inteira travando de uma vez não
+o recebeu em 8 s. Logo que não abre (arquivo corrompido) sai como `""`.
+
+`warning` é `"low_disk"` quando o último status da máquina diz home abaixo de
+`MIN_HOME_FREE_GB`; a tela de bloqueio avisa o time e o fiscal. Vazio nos
+outros casos.
 
 ### Exemplo: cabeçalho do `stuff`
 
@@ -216,7 +224,7 @@ ALLOWNETWORKCHANGE='f'
 | POST | `/api/v1/site-images/bulk` | A | TSV ou `{rows:[…]}` | `{results:[…]}`; com `?format=csv`, CSV das credenciais |
 | GET | `/api/v1/site-images?prefix=` | C, S (qualquer escopo) | — | `{images:[…]}` (o sub-admin vê só as dele). Para a chave de serviço: só as imagens do glob (a de sub-admin, só as do dono dela), como `{id, fullname, country?, machines_total}` |
 | GET | `/api/v1/site-images/{img}` | C, I, S (qualquer escopo, dentro do glob) | — | `image.json` **sem o `owner` cru** para quem não é o console dono (ver abaixo); sempre com `owner_kind`, `owner_label`, `owner_ref` |
-| PATCH | `/api/v1/site-images/{img}` | C | `{fullname?, unlocked?, model?, wallpaper_locked?, dashboard_hidden?}` | imagem atualizada |
+| PATCH | `/api/v1/site-images/{img}` | C | `{fullname?, unlocked?, model?, wallpaper_locked?, dashboard_hidden?}`. O sub-admin muda `unlocked` da própria imagem até o teto do convite: `false` sempre, `true` só com convite Livre (senão **403**); `wallpaper_locked`, `dashboard_hidden` e `build_quota` são só da administração. Toda troca de perfil entra no `audit.jsonl` (`image.profile`) | imagem atualizada |
 | DELETE | `/api/v1/site-images/{img}` | C | — | `204` (apaga também o pendrive gerado em `data/usb/` e o estado de publicação) |
 | POST | `/api/v1/site-images/{img}/token/rotate` | C | — | `{token}` |
 | GET | `/api/v1/site-images/{img}/credentials` | C | — | token, chaves e links prontos |
@@ -311,7 +319,12 @@ Notas que economizam depuração:
   guardado como hash e **não sai pela API**: nem no `schema` de
   `GET /models/{n}` e das escritas que devolvem o modelo, nem no de
   `GET /config`, nem no `GET …/schema`. No lugar vem `has_default: true|false`.
-  Só o `stuff` da sede recebe o hash (`NB_ROOT_PW_HASH`). O hash de root é um
+  Só o `stuff` da sede recebe o hash (`NB_ROOT_PW_HASH`, `NB_LOCK_FALLBACK_HASH`),
+  pela regra dos outros campos: o da imagem, senão o padrão do modelo; com o
+  cadeado numa imagem Oficial, o que a administração deu à imagem, senão o
+  padrão. No `PUT …/config`, `""` mantém a senha atual e `null` apaga a da
+  imagem (na Oficial trancada, a que a administração deu), que volta ao padrão
+  do modelo. No `PATCH …/schema/fields/{key}`, `null` (ou `""`) apaga o padrão. O hash de root é um
   `$6$` da senha que a organização escolheu: com ele, o token de uma sede
   quebrava a senha offline.
 - Modelo sem camada nenhuma gera uma site-image que **não boota**; a criação
@@ -339,8 +352,10 @@ Notas que economizam depuração:
 | PATCH | `/api/v1/invites/{code}` | A | qualquer de `{label, note, max_images, max_models, build_quota, max_service_keys, expires_at, revoked, unlocked, wallpaper_locked, model}` | o convite atualizado. `revoked: true` fecha o console e a criação **sem destruir nada** (o dono dos objetos fica) e volta atrás com `false` |
 | DELETE | `/api/v1/invites/{code}` | A | — | **409** listando o que ficaria órfão e quantas chaves de serviço sairiam; `?force=true` apaga assim mesmo, e as chaves de serviço do sub-admin saem junto (`orphaned.service_keys`) |
 
-`unlocked` no convite escolhe o perfil da imagem que ele vai criar: **Livre**
-(o dono manda em tudo) ou **Oficial** (valem os cadeados do modelo). `model`
+`unlocked` no convite é o teto do perfil das imagens do sub-admin: com
+convite **Livre** ele cria e troca as imagens dele entre Livre (o dono manda em
+tudo) e Oficial (valem os cadeados do modelo); com convite **Oficial**, todas
+ficam Oficiais e só a administração muda. `model`
 prende o convite a um modelo só.
 
 `GET /api/v1/whoami` é o que a tela consulta ao abrir para saber o que
@@ -387,15 +402,20 @@ imagem e devolve as credenciais para repassar.
 
 | Método | Caminho | Cred. | Corpo | Resposta |
 |---|---|---|---|---|
-| GET | `/api/v1/site-images/{img}/config` | C, I | — | `{image, schema, values, wallpaper, can_edit_locked}` |
-| PUT | `/api/v1/site-images/{img}/config` | C, I, S`config:write` | `{values:{…}}` | `{ok, values}` |
+| GET | `/api/v1/site-images/{img}/config` | C, I | — | `{image, schema, values, passwords, wallpaper, can_edit_locked, locked_by, can_edit_wallpaper}`. `passwords` é `{campo de senha: "image" \| "model" \| "none"}`: de onde vem a senha que a máquina recebe (o hash nunca sai). `locked_by` diz quem trava os campos `locked`: `organization` (sede da administração), `profile` (imagem Oficial de sub-admin cujo convite deixa o dono passar para Livre) ou `invite` (convite Oficial: só a administração muda) |
+| PUT | `/api/v1/site-images/{img}/config` | C, I, S`config:write` | `{values:{…}}`; senha `""` mantém, `null` apaga | `{ok, values, passwords}` |
 | PUT | `/api/v1/site-images/{img}/wallpaper` | C, I, S`config:write` | multipart `file` | `{md5, size, filename, content_type}` |
 | DELETE | `/api/v1/site-images/{img}/wallpaper` | C, I, S`config:write` | — | `204` |
 | GET | `/api/v1/site-images/{img}/wallpaper` | C, I (`?tk=` ou cookie) | — | o arquivo, para a prévia |
 
 Campos marcados como `locked` no esquema só aceitam escrita de administração
-(ou se a imagem estiver marcada `unlocked`). Senhas nunca voltam pela API:
-guardam-se apenas como hash com sal, e enviar vazio mantém a atual.
+(ou se a imagem estiver marcada `unlocked`). Numa imagem Oficial, o campo
+`locked` vale o padrão do modelo ou o valor que a administração gravou nele com
+a imagem já Oficial (guardado à parte, em `admin_locked` no `config.json`);
+gravar o próprio padrão do modelo desfaz esse valor. O que o dono salvou
+enquanto a imagem era Livre, ou antes de o cadeado existir, não vale. Senhas
+nunca voltam pela API: guardam-se apenas como hash com sal, e enviar vazio
+mantém a atual.
 
 **O papel de parede pode vir do MODELO.** A organização define um no modelo e
 toda sede dele passa a usá-lo:
@@ -529,6 +549,23 @@ Quando duas máquinas da
 sede reportam o mesmo `hwinfo.machine_id`, a segunda ganha um alerta
 `identity.duplicate` (com `other_mac`) — home clonada por imagem de disco.
 
+**Disco.** O servidor lê `sysdisk.home_free_mb` e `sysdisk.root_free_mb` de
+cada status e levanta `disk.home_low` quando a home fica abaixo do campo
+`MIN_HOME_FREE_GB` (padrão 10 GB, travado pela organização), e
+`disk.root_low` quando a raiz, que é overlay em RAM, fica abaixo de 1 GB. Os
+dois alertas trazem `free_mb` e `min_mb`. Eles são de mudança de estado: só
+voltam a subir depois que o espaço passou do limite com 1 GB de folga, então
+dispensar o alerta de uma máquina que continua cheia não o traz de volta. A
+lista `GET …/machines` traz `disk_low` e `home_in_ram` por máquina e
+`min_home_free_mb` no corpo.
+
+A home na RAM (modo live, escolhido no menu do pendrive com
+`persistenthome=n`) fica fora do mínimo: sem `disk.home_low`, sem portão no
+destrave, sem aviso na tela. O servidor a reconhece pelo `sysdisk.home_kind`
+do agente novo ou, no agente antigo, por `home_free_mb` igual a
+`root_free_mb` (o mesmo sistema de arquivos). O boot não cai mais na RAM
+sozinho, então home na RAM é sempre escolha.
+
 O corpo do `status` é JSON livre de propósito: um coletor novo em
 `parts.d/` no cliente entra sem mudança no servidor. Livre não é infinito —
 acima de 256 kB a resposta é **413**.
@@ -600,9 +637,11 @@ eram gravadas e não podiam ser lidas por rota nenhuma.
 | GET | `/api/v1/site-images/{img}/machines/{mac}/alerts/history` | C, I, S`machines:read` | — | `{history:[…]}` datado |
 
 `kind` conhecido: `usb.storage` (pendrive, HD externo), `usb.phone` (MTP/PTP),
-`usb.network` (tethering), `usb.other` e `display.multiple` (mais monitores
+`usb.network` (tethering), `usb.other`, `display.multiple` (mais monitores
 acesos que o campo "Monitores permitidos", `MAXMONITORS`; o `detail` diz
-quantos e em quais saídas, como `2 monitores: DP-1, HDMI-A-1`). Um `kind` desconhecido **é aceito** —
+quantos e em quais saídas, como `2 monitores: DP-1, HDMI-A-1`),
+`identity.duplicate`, `disk.home_low` e `disk.root_low` (estes três o próprio
+servidor levanta). Um `kind` desconhecido **é aceito** —
 o cliente pode ganhar um detector novo sem esperar o servidor.
 
 **O alerta fica até alguém dispensar.** Não some quando o dispositivo é
@@ -756,9 +795,18 @@ token e a chave de máquina de cada sede. Nome fora da lista é `404`.
 | POST | `/api/v1/site-images/{img}/machines/{mac}/commands/{cid}/ack` | M | `{status, output?}` | `{ok, found}` |
 | GET | `/api/v1/site-images/{img}/machines/{mac}/firewall` | M | — | texto: `# nb3-firewall-allowlist v1` e uma linha `nome ip` por item do `FIREWALL_ALLOWLIST` efetivo (o que o `syncfirewall` aplica) |
 | POST | `/api/v1/site-images/{img}/lock` | C, I, S`commands:write` | — | trava a TELA de todas as máquinas. Corpo com `target` (≠ `"all"`), `targets`, `macs`, `mac` ou `machines` dá **400 `no_target`**: para algumas máquinas, a rota por MAC |
-| POST | `/api/v1/site-images/{img}/unlock` | C, I, S`commands:write` | — | destrava a tela de todas (mesmo portão do `lock`) |
+| POST | `/api/v1/site-images/{img}/unlock` | C, I, S`commands:write` | — | destrava a tela de todas (mesmo portão do `lock`), **menos** as de home abaixo de `MIN_HOME_FREE_GB`: `{command_id, machines, locked, skipped:[{mac, home_free_mb}], unverified:[…]}` |
 | POST | `/api/v1/site-images/{img}/machines/{mac}/lock` | C, I, S`commands:write` | — | idem, para uma máquina |
-| POST | `/api/v1/site-images/{img}/machines/{mac}/unlock` | C, I, S`commands:write` | — | idem |
+| POST | `/api/v1/site-images/{img}/machines/{mac}/unlock` | C, I, S`commands:write` | — | idem; destrava mesmo com pouco disco (é o "forçar") |
+
+**Destrave da sala e disco.** O `unlock` da sede, o `cantouch` com `target:
+"all"` (por sede ou pela frota) pulam a máquina cujo último status diz home
+abaixo de `MIN_HOME_FREE_GB`: ela continua travada e volta em `skipped`. Quem
+já olhou destrava a máquina sozinha (rota por MAC, ou `cantouch` com a lista
+de MACs). Um status anterior à última limpeza confirmada da máquina
+(`precontest`/`cleanhomenow`, mais 2 min para a limpeza assentar) não barra: a
+máquina destrava e vem em `unverified`. Quando todas são puladas,
+`command_id` é `null` e `machines` é 0.
 
 > `…/unlock` destrava a **tela de bloqueio**, não o formulário. Campo travado
 > do formulário se destrava no modelo (`PATCH …/schema/fields/{chave}`) ou
@@ -805,6 +853,12 @@ enfileirar o comando, o servidor **grava o estado de trava** dessas máquinas �
 sem isso a trava que o agente aplica localmente cairia no ciclo seguinte do
 long-poll, que obedece o lockstate do servidor. Vale também pela rota da frota
 (`POST /api/v1/commands`). Destravar depois é o `unlock` de sempre.
+
+`donottouch` e `cantouch` também **gravam o estado de trava** (desde
+11/2026): antes iam só para o agente, que na mesma volta do long-poll aplicava
+o estado do servidor, e um `cantouch` depois do `precontest` destravava e
+retravava no mesmo segundo. Hoje os três comandos de tela fazem o mesmo que as
+rotas `lock`/`unlock`, inclusive o portão de disco da sala.
 
 **O cadeado do modelo vale aqui.** Um comando que contradiz um campo `locked`
 do formulário é recusado com **403**, dizendo qual campo — `disablefirewall`

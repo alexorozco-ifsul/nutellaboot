@@ -9,6 +9,7 @@
 // 5 s em vez de SSE, e as máquinas de uma sede carregadas só quando alguém a
 // expande — aí sim pela rota que já existe.
 import * as api from "/common/api.js";
+import { montarAjuda } from "/common/ajuda.js";
 import { init, t, apply } from "/common/i18n.js";
 import { esc } from "/common/ui.js";
 import { montarSeletor } from "/common/fleetview.js";
@@ -44,6 +45,8 @@ const KIND_LABEL = {
   "usb.other": "usb_other",
   "media.cd": "media_cd",
   "display.multiple": "display_multiple",
+  "disk.home_low": "disk_home_low",
+  "disk.root_low": "disk_root_low",
 };
 
 function hora(ts) {
@@ -364,6 +367,10 @@ async function mandar(cmd) {
     if (corpo) {
       const d = await api.post("/api/v1/commands", corpo, { kind: "admin" });
       const falhas = d.failed || [];
+      const puladas = Object.entries(d.results || {}).flatMap(([sede, r]) =>
+        (r.skipped || []).map((x) => `${sede}/${x.mac}`)
+      );
+      if (puladas.length) toast(t("unlock_skipped_disk", { n: puladas.length, lista: puladas.join(", ") }), true);
       toast(
         falhas.length
           ? t("fleet_partial", { n: d.machines, falhas: falhas.join(", ") })
@@ -393,10 +400,15 @@ async function mandar(cmd) {
       const res = await Promise.allSettled(pedidos.map((x) => api.post(x.url, {}, { kind: "admin" })));
       let feitas = 0;
       const falhas = new Set();
+      const puladas = [];
       res.forEach((r, i) => {
-        if (r.status === "fulfilled") feitas += r.value.machines || 0;
-        else falhas.add(pedidos[i].sede);
+        if (r.status === "fulfilled") {
+          feitas += r.value.machines || 0;
+          // o destrave da sede inteira pula quem está sem disco para a prova
+          for (const x of r.value.skipped || []) puladas.push(`${pedidos[i].sede}/${x.mac}`);
+        } else falhas.add(pedidos[i].sede);
       });
+      if (puladas.length) toast(t("unlock_skipped_disk", { n: puladas.length, lista: puladas.join(", ") }), true);
       toast(
         falhas.size
           ? t("fleet_partial", { n: feitas, falhas: [...falhas].join(", ") })
@@ -563,6 +575,7 @@ function atualizarCsv() {
 
 async function main() {
   await init($("#lang"));
+  montarAjuda("frota");
   apply(document);
   renderFiltros();
   atualizarCsv();

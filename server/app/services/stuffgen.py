@@ -93,7 +93,6 @@ def render(image_id: str) -> str:
     # effective_values aplica o esquema: campos bloqueados voltam ao padrão do
     # modelo mesmo que a imagem tenha salvo outro valor antes do bloqueio.
     values = dict(config.effective_values(image_id))
-    raw = store.config_values(image_id)
     # o da sede, ou o do modelo: é o md5 daqui que faz a máquina baixar, então
     # esquecer a herança neste ponto seria a sede ficar sem papel de parede
     # mesmo com o modelo tendo um
@@ -147,31 +146,15 @@ def render(image_id: str) -> str:
             continue  # os hashes de senha saem com nome próprio, abaixo
         lines.append(f"{name}={_render_value(values[name], seps.get(name, SEP_PADRAO))}")
 
-    lockhash = raw.get("LOCK_FALLBACK_PASSWORD_HASH", "")
+    # A senha da tela (o agente confere) e a de root (o `60-polkit.sh` reescreve
+    # a linha do root no /etc/shadow): sem nenhuma, a variável não sai, e a
+    # máquina não tem senha de emergência / o shadow da base não é tocado.
+    lockhash = config.senha_efetiva(image_id, "LOCK_FALLBACK_PASSWORD")[0]
     if lockhash:
         lines.append(f"NB_LOCK_FALLBACK_HASH={_sh_quote(lockhash)}")
-
-    # Senha de root: o da sede, ou o padrão do modelo. Trancado, o do modelo
-    # vale SEMPRE — é a mesma regra dos outros campos, e é o que "a sede não
-    # troca" quer dizer. Sem nenhum dos dois a variável não sai, e o
-    # `60-polkit.sh` não encosta no /etc/shadow da imagem base.
-    #
-    # O consumidor existe desde sempre (`60-polkit.sh` reescreve a linha do
-    # root a partir de NB_ROOT_PW_HASH); o que nunca existiu era esta linha.
-    campo_root = next(
-        (f for f in config.schema_for(image_id).get("fields", []) if f.get("key") == "ROOT_PASSWORD"),
-        None,
-    )
-    roothash = ""
-    if campo_root:
-        padrao = campo_root.get("default_hash", "")
-        propria = raw.get("ROOT_PASSWORD_HASH", "")
-        # a MESMA condição de effective_values: a imagem marcada `unlocked`
-        # manda na própria configuração, cadeado do modelo ou não
-        unlocked = bool((store.get_site_image(image_id) or {}).get("unlocked"))
-        travado = campo_root.get("locked") and not unlocked
-        roothash = padrao if travado else (propria or padrao)
+    roothash = config.senha_efetiva(image_id, "ROOT_PASSWORD")[0]
     if roothash:
         lines.append(f"NB_ROOT_PW_HASH={_sh_quote(roothash)}")
 
     return "\n".join(["\n".join(lines), "", _corpo_dos_modulos()]) + "\n"
+

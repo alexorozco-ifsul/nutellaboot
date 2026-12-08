@@ -1,5 +1,6 @@
 // Configureitor — ajustes offline da imagem (valem no próximo boot).
 import * as api from "/common/api.js";
+import { montarAjuda } from "/common/ajuda.js";
 import { init, t, tr, apply } from "/common/i18n.js";
 import { usbBlock } from "/common/usb.js";
 import { esc } from "/common/ui.js";
@@ -9,6 +10,14 @@ let schema = null;
 let values = {};
 let canEditLocked = false;
 let canEditWallpaper = true;
+// {campo de senha: "image" | "model" | "none"}: o campo vem sempre vazio (o
+// servidor guarda só o hash), e sem isto ninguém sabia se a sala tinha senha
+let passwords = {};
+const SEM_SENHA = { LOCK_FALLBACK_PASSWORD: "password_state_none_lock", ROOT_PASSWORD: "password_state_none_root" };
+// quem trava os campos com cadeado: "organization" (sede da maratona),
+// "profile" (o dono passa a imagem para Livre) ou "invite" (só a administração)
+let lockedBy = "organization";
+const AVISO = { profile: "config_locked_profile_notice", invite: "config_locked_invite_notice" };
 
 function toast(msg, isError = false) {
   const el = document.createElement("div");
@@ -27,7 +36,7 @@ function fieldWrapper(field, locked) {
   if (locked) {
     const mark = document.createElement("span");
     mark.className = "lockmark";
-    mark.textContent = t("locked_field");
+    mark.textContent = t(lockedBy === "organization" ? "locked_field" : "locked_field_profile");
     label.appendChild(mark);
   }
   div.appendChild(label);
@@ -89,6 +98,41 @@ function renderText(field, locked, type = "text") {
   input.value = type === "password" ? "" : values[field.key] || "";
   input.oninput = () => (values[field.key] = input.value);
   div.appendChild(input);
+  return div;
+}
+
+// Em branco mantém a senha atual; por isso apagar é uma escolha à parte, que
+// manda null e devolve a imagem à senha do modelo (se houver).
+function renderPassword(field, locked) {
+  const div = renderText(field, locked, "password");
+  const input = div.querySelector("input");
+  input.autocomplete = "new-password";
+  const estado = passwords[field.key] || "none";
+  const linha = document.createElement("div");
+  linha.className = "help";
+  linha.textContent =
+    estado === "image" ? t("password_state_image")
+    : estado === "model" ? t("password_state_model")
+    : t(SEM_SENHA[field.key] || "password_state_none");
+  div.appendChild(linha);
+  // a tela é redesenhada ao trocar de idioma: ela mostra o que `values` vai
+  // mandar no Salvar (a senha digitada, ou o "apagar" marcado)
+  if (typeof values[field.key] === "string") input.value = values[field.key];
+  if (estado === "image" && !locked) {
+    const apagar = document.createElement("input");
+    apagar.type = "checkbox";
+    apagar.checked = values[field.key] === null;
+    input.disabled = apagar.checked;
+    apagar.onchange = () => {
+      input.disabled = apagar.checked;
+      if (apagar.checked) input.value = "";
+      values[field.key] = apagar.checked ? null : input.value;
+    };
+    const rotulo = document.createElement("label");
+    rotulo.className = "inline";
+    rotulo.append(apagar, " ", t("password_remove"));
+    div.appendChild(rotulo);
+  }
   return div;
 }
 
@@ -180,13 +224,19 @@ function renderList(field, locked) {
 function renderForm() {
   const form = $("#form");
   form.innerHTML = "";
+  // Num laboratório de sub-admin, dizer só "definido pela organização" mandava
+  // procurar quem não trava nada: o aviso diz que é o perfil e onde se muda.
+  const travados = canEditLocked ? 0 : schema.fields.filter((f) => f.locked).length;
+  const aviso = $("#locknotice");
+  aviso.hidden = !(travados && AVISO[lockedBy]);
+  aviso.textContent = aviso.hidden ? "" : t(AVISO[lockedBy], { n: travados });
   for (const field of schema.fields) {
     const locked = Boolean(field.locked) && !canEditLocked;
     let el;
     if (field.type === "bool") el = renderBool(field, locked);
     else if (field.type === "select") el = renderSelect(field, locked);
     else if (field.type === "list") el = renderList(field, locked);
-    else if (field.type === "password") el = renderText(field, locked, "password");
+    else if (field.type === "password") el = renderPassword(field, locked);
     else el = renderText(field, locked);
     form.appendChild(el);
   }
@@ -279,11 +329,20 @@ async function save() {
     const payload = {};
     for (const f of schema.fields) {
       if (f.locked && !canEditLocked) continue;
-      if (f.type === "password" && !values[f.key]) continue;
+      if (f.type === "password") {
+        // null apaga; vazio não vai (mantém a atual)
+        if (values[f.key] === null || values[f.key]) payload[f.key] = values[f.key];
+        continue;
+      }
       payload[f.key] = values[f.key] ?? f.default;
     }
     const resp = await api.put(`/api/v1/site-images/${api.imageId}/config`, { values: payload });
     values = { ...values, ...resp.values };
+    // a senha digitada não fica na página depois de gravada, e a linha de
+    // cada senha passa a dizer o que vale agora
+    for (const f of schema.fields) if (f.type === "password") delete values[f.key];
+    passwords = resp.passwords || passwords;
+    renderForm();
     $("#savestatus").textContent = "";
     toast(t("saved"));
   } catch (e) {
@@ -314,6 +373,7 @@ async function uploadWallpaper() {
 
 async function main() {
   await init($("#lang"));
+  montarAjuda("configureitor");
   if (!api.imageId) {
     $("#form").innerHTML = `<p class="muted">${t("no_token")}</p>`;
     $("#gohot").remove();
@@ -324,8 +384,10 @@ async function main() {
     const data = await api.get(`/api/v1/site-images/${api.imageId}/config`);
     schema = data.schema;
     values = data.values;
+    passwords = data.passwords || {};
     canEditLocked = data.can_edit_locked;
     canEditWallpaper = data.can_edit_wallpaper !== false;
+    lockedBy = data.locked_by || "organization";
     $("#identid").textContent = data.image.id;
   $("#identname").textContent = data.image.fullname || "";
   document.title = `${data.image.id}${data.image.fullname ? ` · ${data.image.fullname}` : ""} — configureitor`;

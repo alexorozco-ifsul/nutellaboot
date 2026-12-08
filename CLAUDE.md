@@ -307,7 +307,7 @@ o primeiro. Rota nova de console usa `require_console` + as funções de
 ```bash
 tools/nb3-init                     # instalação nova: emite e IMPRIME a chave
 tools/nb3-dev                      # servidor em 127.0.0.1:8890
-.venv/bin/python -m pytest -q      # 1438 testes, ~4 min
+.venv/bin/python -m pytest -q      # ~1480 testes, ~5 min
 tools/nb3-seed-testdata            # dados de teste (não é instalação)
 tools/nb3-layer-worker --check     # confere as ferramentas rootless
 ```
@@ -586,7 +586,9 @@ O ambiente de teste tem um nginx externo que faz proxy de
   `config.DITADOS_PELO_PADRAO`: vale a do padrão POR CIMA do arquivo. Com "o
   arquivo vence", afrouxar a regra do allowlist para aceitar o `_` do nome que
   o MOJ gera não chegou a nenhum modelo, porque o `completar_esquemas` já tinha
-  gravado a regra antiga em todos.
+  gravado a regra antiga em todos. Texto (`label`, `help`) é do modelo: mudar
+  o do padrão não chega a modelo nenhum. Texto do padrão que estava ERRADO vai
+  para `default_schema.AJUDAS_ANTIGAS`, e só a cópia idêntica é trocada.
 - **O padrão de senha do formulário é hash, e hash não sai pela API.** O
   `default_hash` do `ROOT_PASSWORD` é o `$6$` da senha de root da organização,
   e o `GET /config` o entregava ao token da sede, que o quebrava offline. O
@@ -620,11 +622,35 @@ O ambiente de teste tem um nginx externo que faz proxy de
   `telemetria-2026-09-22`) põe o `logo_url` direto no `<img>`, por isso o
   conserto é no servidor (`roster._logo_url`), sem camada nova. O lockinfo
   inteiro vai na query string do tema e é baixado por toda a sala no mesmo
-  instante do bloqueio (`curl --max-time 8`; falhou, a tela fica sem time e
-  sem logo): por isso o teto `LOGO_EMBUTIDO_MAX`. O logo vai dentro de um
-  cartão SVG branco de tamanho fixo (`roster.CARTAO`): logo escuro sobre
-  transparente sumia no fundo escuro. O cartão também vai em base64, nunca
-  `%`-codificado: o `lock.js` decodifica a query duas vezes.
+  instante do bloqueio. Na final de 07/11/2026, com o logo cru embutido (até
+  2 MB de lockinfo), o `curl --max-time 8` cortou o JSON em 28 máquinas e a
+  tela de então NÃO abriu: gravava o texto cortado no cache antes de
+  conferir, a reserva relia o cache e lançava fora de qualquer `catch`, e o
+  processo ficava vivo e invisível (o `pgrep` do agente o tomava por tela
+  aberta). Hoje o logo vai reduzido (`services/logo_cartao`: PNG de até
+  408×256, alguns KB, Pillow e resvg-py para SVG, gerado uma vez por arquivo
+  em `roster/logos-cartao/`, fora de `roster/logos/`, cuja listagem é a das
+  organizações), e a tela só põe JSON válido no cache e monta a janela
+  SEMPRE, vazia se for preciso (prazo `MONTA_EM`). Teste com gjs de verdade e
+  curl de mentira em `tests/test_lock_screen.py`. O logo vai dentro de um
+  cartão SVG branco de tamanho fixo: logo escuro sobre transparente sumia no
+  fundo escuro. O cartão vai em base64, nunca `%`-codificado: o `lock.js` em
+  campo decodifica a query duas vezes.
+- **Espaço em disco é alerta do SERVIDOR e portão do destrave da sala.** O
+  `sysdisk` do agente basta (`services/disco.py`): `disk.home_low` abaixo de
+  `MIN_HOME_FREE_GB`, `disk.root_low` com a raiz em RAM abaixo de 1 GB, como
+  alerta de mudança de estado (estado em `machine.json`, com folga de 1 GB).
+  O destrave da SALA (`/unlock`, `cantouch` com `"all"`, frota) pula a
+  máquina e a devolve em `skipped`; o destrave por MAC força. O status
+  anterior à última limpeza confirmada (mais `LIMPEZA_ASSENTA_S`) não barra:
+  o `cleanhomenow` volta antes de a limpeza acabar. No boot, `nb_home_check`
+  mostra LOW DISK (aviso, não parada) e grava `/etc/nb3-home` com o tipo da
+  home (ext4, ntfs ou ram), e `nb_prune_storage` apaga as camadas fora do
+  manifest e as homes `.old`. **Home na RAM só por escolha** (`persistenthome=n`,
+  a entrada "modo live" do menu): sem o parâmetro vale disco, e a home de 20G
+  que não cabe para em NO HOME, nunca cai na RAM calada. O modo live fica fora
+  do mínimo (`disco.home_na_ram`: `home_kind`, ou home e raiz com o mesmo
+  espaço livre no agente antigo).
 
 ## Pull requests
 
@@ -637,3 +663,13 @@ dele. Mesclar não é deployar.
 Código, comentários, mensagens e documentação em **português do Brasil**.
 Comentário só quando explica uma restrição que o código não mostra (por que
 algo é assim), nunca narrando o que a linha faz.
+
+**Manual e ajuda das telas.** Toda tela tem o botão "?" (`web/common/ajuda.js`),
+que mostra a `<section>` do manual (`web/manual/{pt,en,es}/index.html`) cujo id
+a tela pede. Tela nova, aba nova ou mudança visível de tela:
+- chame `montarAjuda()` (ou ponha a aba no mapa `AJUDA` da tela) e escreva a
+  seção nos três idiomas, com os mesmos ids (`tests/test_manual.py` confere);
+- regere as figuras com `tools/nb3-manual-figuras` (servidor de teste com dados
+  de mentira, Firefox sem tela; nenhum dado real entra numa figura). Figura
+  nova é uma chamada `figura(...)` no script e um `<img>` nos três idiomas;
+- o texto em inglês é STE, e nenhum idioma usa travessão.
